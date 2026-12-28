@@ -18,6 +18,7 @@ import {
   formatBytes,
   inspectLocalImage,
 } from './lib/fileDisk';
+import { attachPreviewBridge, ensurePreviewServiceWorker } from './lib/guestPreview';
 import {
   formatBootProgress,
   type BlobDistroItem,
@@ -353,6 +354,15 @@ export function App() {
   useEffect(() => {
     void refreshDiskInfo();
   }, [refreshDiskInfo]);
+
+  // 挂载同浏览器多标签页端口预览桥（/preview/<port>/ -> vm.fetch）
+  useEffect(() => {
+    const detach = attachPreviewBridge(() => kernelRef.current);
+    void ensurePreviewServiceWorker().catch(() => {
+      // 浏览器不支持或禁用 Service Worker 时静默忽略
+    });
+    return detach;
+  }, []);
 
   // 探测 Private Vercel Blob Store 中的镜像列表（本地 vite dev 返回 404 时自动忽略）
   useEffect(() => {
@@ -791,6 +801,31 @@ export function App() {
     }
   }, [appendLog, refreshDiskInfo, syncing]);
 
+  const handleOpenPreview = useCallback(async () => {
+    if (!kernelRef.current) return;
+    const raw = window.prompt('输入 Linux 内监听的 HTTP 端口号（新标签页打开 /preview/<端口>/）', '8080');
+    if (!raw) return;
+    const port = Number(raw.trim());
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      setErrorMsg('请输入 1~65535 之间的有效端口号。');
+      return;
+    }
+    try {
+      const reg = await ensurePreviewServiceWorker();
+      if (!reg) {
+        setErrorMsg('当前浏览器不支持 Service Worker，无法开启端口预览。');
+        return;
+      }
+      const previewUrl = `/preview/${port}/`;
+      appendLog(`打开端口预览标签页: ${previewUrl}`);
+      window.open(previewUrl, '_blank');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(`启动端口预览失败: ${msg}`);
+      appendLog(`启动端口预览失败: ${msg}`, 'error');
+    }
+  }, [appendLog]);
+
   const handleResetDisk = useCallback(async () => {
     const ok = window.confirm('确定要清空本地 IndexedDB 中的 /data 持久化数据盘吗？里面的文件将全部丢失（不会影响 Vercel 上的镜像）。');
     if (!ok) return;
@@ -938,6 +973,17 @@ export function App() {
           {(isRunning || isBusy) && (
             <button type="button" className="btn danger" onClick={() => void handleStop()}>
               停止
+            </button>
+          )}
+
+          {isRunning && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void handleOpenPreview()}
+              title="在同一浏览器的新标签页打开 /preview/<端口>/，直接访问 Linux 内的 HTTP 服务"
+            >
+              预览端口
             </button>
           )}
 
