@@ -30,6 +30,8 @@ import {
 const CONFIGURED_DISTRO_URL = (import.meta.env.VITE_DEFAULT_DISTRO_URL as string | undefined)?.trim() ?? '';
 const DEFAULT_DISTRO_URL = CONFIGURED_DISTRO_URL || '/distros/alpine.erofs';
 const IS_REMOTE_DEFAULT = /^https?:\/\//i.test(CONFIGURED_DISTRO_URL);
+const CONFIGURED_WISP_URL = (import.meta.env.VITE_WISP_URL as string | undefined)?.trim() ?? '';
+const WISP_STORAGE_KEY = 'unkernel_wisp_url';
 const MAX_LOG_ENTRIES = 400;
 
 const STATUS_LABEL: Record<KernelStatus, string> = {
@@ -69,6 +71,14 @@ export function App() {
   const [useWorker, setUseWorker] = useState(true);
   const [cpuCount, setCpuCount] = useState(1);
   const [authEnabled, setAuthEnabled] = useState(false);
+  const [netEnabled, setNetEnabled] = useState(() => Boolean(CONFIGURED_WISP_URL));
+  const [wispUrl, setWispUrl] = useState(() => {
+    try {
+      return localStorage.getItem(WISP_STORAGE_KEY) || CONFIGURED_WISP_URL;
+    } catch {
+      return CONFIGURED_WISP_URL;
+    }
+  });
   const [blobEnabled, setBlobEnabled] = useState(false);
   const [blobItems, setBlobItems] = useState<BlobDistroItem[]>([]);
   const [selectedBlob, setSelectedBlob] = useState('');
@@ -424,6 +434,22 @@ export function App() {
       return;
     }
 
+    // 校验 Wisp 联网地址（可选）
+    let normalizedWispUrl = '';
+    if (netEnabled) {
+      const trimmed = wispUrl.trim();
+      if (!/^wss?:\/\//i.test(trimmed)) {
+        setErrorMsg('启用联网时，请输入有效的 Wisp 地址（以 wss:// 或 ws:// 开头）。');
+        return;
+      }
+      normalizedWispUrl = trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
+      try {
+        localStorage.setItem(WISP_STORAGE_KEY, normalizedWispUrl);
+      } catch {
+        // ignore
+      }
+    }
+
     setErrorMsg(null);
     setStatus('loading');
     setMeta({ progressLabel: '准备启动内核…', progressPercent: null });
@@ -542,8 +568,18 @@ export function App() {
       baseOpts.distro = new FileSliceDisk(localFile);
     }
 
+    if (normalizedWispUrl) {
+      baseOpts.net = {
+        kind: 'net',
+        backend: {
+          kind: 'wisp',
+          servers: normalizedWispUrl,
+        },
+      };
+    }
+
     appendLog(
-      `启动内核: mode=${effectiveWorker ? 'worker' : 'inline'}, cpus=${baseOpts.cpus}, distro=${distroLabel}`,
+      `启动内核: mode=${effectiveWorker ? 'worker' : 'inline'}, cpus=${baseOpts.cpus}, distro=${distroLabel}, net=${normalizedWispUrl || 'off'}`,
     );
 
     try {
@@ -622,9 +658,11 @@ export function App() {
     defaultProbe.state,
     distroMode,
     localFile,
+    netEnabled,
     selectedBlob,
     teardownKernel,
     useWorker,
+    wispUrl,
   ]);
 
   const handleStop = useCallback(async () => {
@@ -711,6 +749,12 @@ export function App() {
           {isRunning && meta.memoryMiB && (
             <span className="pill hide-sm">
               {meta.mode === 'worker' ? 'Worker' : 'Inline'} · {meta.cpus ?? 1}C · {meta.memoryMiB} MiB
+            </span>
+          )}
+
+          {isRunning && netEnabled && wispUrl.trim() && (
+            <span className="pill ok hide-sm" title={`已挂载 Wisp 网络: ${wispUrl.trim()}`}>
+              NET: WISP
             </span>
           )}
         </div>
@@ -955,6 +999,25 @@ export function App() {
               <option value={2}>2 核</option>
               <option value={4}>4 核</option>
             </select>
+
+            <label className="checkbox-label" title="通过 Wisp WebSocket 代理为 Linux 提供 eth0 网卡">
+              <input
+                type="checkbox"
+                checked={netEnabled}
+                onChange={(e) => setNetEnabled(e.target.checked)}
+              />
+              联网 (Wisp)
+            </label>
+
+            {netEnabled && (
+              <input
+                type="url"
+                className="text-input url-input"
+                placeholder="wss://wisp-rs.<你的子域>.workers.dev/"
+                value={wispUrl}
+                onChange={(e) => setWispUrl(e.target.value)}
+              />
+            )}
 
             {meta.distroLabel && isRunning && (
               <span className="inline-hint">
