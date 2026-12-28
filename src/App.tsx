@@ -269,13 +269,18 @@ export function App() {
       try {
         const res = await fetch('/api/distros', { cache: 'no-store' });
         if (!res.ok || cancelled) {
-          setBlobProbeState('unavailable');
+          if (!cancelled) {
+            setBlobProbeState('unavailable');
+            appendLog(`未启用 /api/distros (HTTP ${res.status})`, 'warn');
+          }
           return;
         }
         const data = (await res.json()) as { enabled?: boolean; items?: BlobDistroItem[]; error?: string };
         if (cancelled) return;
         if (data.error) {
           appendLog(`查询 Vercel Blob 镜像失败: ${data.error}`, 'warn');
+        } else if (!data.enabled) {
+          appendLog('Vercel Blob 未配置 BLOB_READ_WRITE_TOKEN（如刚绑定请在 Vercel 执行 Redeploy）', 'warn');
         }
         const items = Array.isArray(data.items) ? data.items : [];
         setBlobEnabled(Boolean(data.enabled));
