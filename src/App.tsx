@@ -193,6 +193,30 @@ export function App() {
       kernelRef.current?.write(data);
     });
 
+    // 支持常见的 Ctrl+V / Cmd+V 粘贴，以及有选中文本时的 Ctrl+C / Cmd+C 复制
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== 'keydown') return true;
+      const key = ev.key.toLowerCase();
+      const mod = ev.ctrlKey || ev.metaKey;
+
+      if (mod && key === 'v') {
+        // 返回 false 让浏览器触发原生 paste 事件，交给 xterm.js 处理（支持 bracketed paste）
+        return false;
+      }
+
+      if (mod && key === 'c' && term.hasSelection()) {
+        const selection = term.getSelection();
+        if (selection) {
+          void navigator.clipboard.writeText(selection).catch(() => {
+            // ignore clipboard permission error
+          });
+        }
+        return false;
+      }
+
+      return true;
+    });
+
     termRef.current = term;
     fitAddonRef.current = fitAddon;
 
@@ -678,6 +702,20 @@ export function App() {
     termRef.current?.focus();
   }, []);
 
+  const handlePaste = useCallback(async () => {
+    const term = termRef.current;
+    if (!term) return;
+    term.focus();
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        term.paste(text);
+      }
+    } catch {
+      appendLog('无法直接读取剪贴板，请使用 Ctrl+V / Ctrl+Shift+V 或右键粘贴', 'warn');
+    }
+  }, [appendLog]);
+
   const handleLogout = useCallback(async () => {
     await teardownKernel();
     try {
@@ -783,6 +821,10 @@ export function App() {
               停止
             </button>
           )}
+
+          <button type="button" className="btn" onClick={() => void handlePaste()} title="从剪贴板粘贴到终端 (Ctrl+V / Shift+Insert)">
+            粘贴
+          </button>
 
           <button type="button" className="btn" onClick={handleClear}>
             清屏
