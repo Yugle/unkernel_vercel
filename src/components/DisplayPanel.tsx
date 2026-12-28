@@ -137,9 +137,18 @@ export function DisplayPanel({ kernel, mode, onClose }: DisplayPanelProps) {
           tabIndex={0}
           className={`display-canvas ${hasFrame ? '' : 'hidden'}`}
           onContextMenu={(e) => e.preventDefault()}
-          onPointerMove={sendTabletCoords}
+          onPointerMove={(e) => {
+            sendTabletCoords(e);
+          }}
           onPointerDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
             e.currentTarget.focus();
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
             sendTabletCoords(e);
             const btn = domButtonToLinux(e.button);
             if (btn !== undefined) {
@@ -147,17 +156,35 @@ export function DisplayPanel({ kernel, mode, onClose }: DisplayPanelProps) {
             }
           }}
           onPointerUp={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const btn = domButtonToLinux(e.button);
+            if (btn !== undefined) {
+              kernel?.evdev?.tabletButton(btn, false);
+            }
+            try {
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+            } catch {
+              // ignore
+            }
+          }}
+          onPointerCancel={(e) => {
             const btn = domButtonToLinux(e.button);
             if (btn !== undefined) {
               kernel?.evdev?.tabletButton(btn, false);
             }
           }}
           onWheel={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
             if (!kernel?.evdev) return;
             const clicks = e.deltaY === 0 ? 0 : e.deltaY > 0 ? -1 : 1;
             if (clicks !== 0) kernel.evdev.tabletWheel(clicks);
           }}
           onKeyDown={(e) => {
+            e.stopPropagation();
             const code = domCodeToLinux(e.code);
             if (code !== undefined) {
               e.preventDefault();
@@ -165,6 +192,7 @@ export function DisplayPanel({ kernel, mode, onClose }: DisplayPanelProps) {
             }
           }}
           onKeyUp={(e) => {
+            e.stopPropagation();
             const code = domCodeToLinux(e.code);
             if (code !== undefined) {
               e.preventDefault();
