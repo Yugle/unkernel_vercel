@@ -1,0 +1,167 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ABS_MAX,
+  domButtonToLinux,
+  domCodeToLinux,
+  type DisplayMode,
+  type KernelHandle,
+} from 'unkernel/web';
+
+interface DisplayPanelProps {
+  kernel: KernelHandle | null;
+  mode: DisplayMode | null;
+  onClose: () => void;
+}
+
+export function DisplayPanel({ kernel, mode, onClose }: DisplayPanelProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [hasFrame, setHasFrame] = useState(false);
+  const [frameSize, setFrameSize] = useState<{ w: number; h: number } | null>(null);
+
+  // 定时抓取 framebuffer 画面并绘制到 Canvas
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !kernel) {
+      setHasFrame(false);
+      return;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let stopped = false;
+    let rafId = 0;
+    let lastDraw = 0;
+    let imageData: ImageData | null = null;
+    let scratch: Uint8ClampedArray<ArrayBuffer> | null = null;
+
+    const tick = (now: number) => {
+      if (stopped) return;
+      rafId = requestAnimationFrame(tick);
+      if (now - lastDraw < 33) return; // ~30 FPS
+      lastDraw = now;
+
+      try {
+        const frame = scratch ? kernel.frame(scratch) : kernel.frame();
+        if (!frame) return;
+
+        if (
+          !imageData ||
+          imageData.width !== frame.width ||
+          imageData.height !== frame.height
+        ) {
+          canvas.width = frame.width;
+          canvas.height = frame.height;
+          const needed = frame.width * frame.height * 4;
+          scratch = new Uint8ClampedArray(new ArrayBuffer(needed));
+          const copy = new Uint8ClampedArray(new ArrayBuffer(needed));
+          copy.set(frame.data);
+          imageData = new ImageData(copy, frame.width, frame.height);
+          setFrameSize({ w: frame.width, h: frame.height });
+        } else {
+          imageData.data.set(frame.data);
+        }
+
+        ctx.putImageData(imageData, 0, 0);
+        setHasFrame(true);
+      } catch {
+        // 忽略退出瞬间的读取错误
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(rafId);
+      kernel.evdev?.releaseAll();
+    };
+  }, [kernel]);
+
+  const sendTabletCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    const evdev = kernel?.evdev;
+    if (!canvas || !evdev) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    evdev.moveTo(Math.round(nx * ABS_MAX), Math.round(ny * ABS_MAX));
+  };
+
+  return (
+    <section className="display-panel" aria-label="Linux 图形画面">
+      <div className="display-header">
+        <span>
+          DISPLAY (/dev/fb0)
+          {frameSize ? ` · ${frameSize.w}×${frameSize.h}` : mode ? ` · ${mode.width}×${mode.height}` : ' · 等待程序打开'}
+        </span>
+        <div className="log-actions">
+          <button
+            type="button"
+            className="log-btn"
+            onClick={() => canvasRef.current?.focus()}
+          >
+            聚焦键鼠
+          </button>
+          <button type="button" className="log-btn" onClick={onClose}>
+            收起
+          </button>
+        </div>
+      </div>
+
+      <div className="display-body">
+        {!hasFrame && (
+          <div className="display-empty">
+            <div>当前没有程序向 <code>/dev/fb0</code> 输出画面</div>
+            <div className="display-hint">
+              点击画面可聚焦键盘与鼠标；在 Linux 中运行图形程序（如 Xorg / framebuffer 工具）即可在此实时显示。
+            </div>
+          </div>
+        )}
+        <canvas
+          ref={canvasRef}
+          tabIndex={0}
+          className={`display-canvas ${hasFrame ? '' : 'hidden'}`}
+          onContextMenu={(e) => e.preventDefault()}
+          onPointerMove={sendTabletCoords}
+          onPointerDown={(e) => {
+            e.currentTarget.focus();
+            sendTabletCoords(e);
+            const btn = domButtonToLinux(e.button);
+            if (btn !== undefined) {
+              kernel?.evdev?.tabletButton(btn, true);
+            }
+          }}
+          onPointerUp={(e) => {
+            const btn = domButtonToLinux(e.button);
+            if (btn !== undefined) {
+              kernel?.evdev?.tabletButton(btn, false);
+            }
+          }}
+          onWheel={(e) => {
+            if (!kernel?.evdev) return;
+            const clicks = e.deltaY === 0 ? 0 : e.deltaY > 0 ? -1 : 1;
+            if (clicks !== 0) kernel.evdev.tabletWheel(clicks);
+          }}
+          onKeyDown={(e) => {
+            const code = domCodeToLinux(e.code);
+            if (code !== undefined) {
+              e.preventDefault();
+              kernel?.evdev?.key(code, true);
+            }
+          }}
+          onKeyUp={(e) => {
+            const code = domCodeToLinux(e.code);
+            if (code !== undefined) {
+              e.preventDefault();
+              kernel?.evdev?.key(code, false);
+            }
+          }}
+          onBlur={() => {
+            kernel?.evdev?.releaseAll();
+          }}
+        />
+      </div>
+    </section>
+  );
+}

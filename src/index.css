@@ -429,15 +429,134 @@ body,
   white-space: nowrap;
 }
 
-/* Main viewport with xterm */
+/* Main viewport split (terminal + optional /dev/fb0 display) */
+.workspace-split {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
 .terminal-stage {
   position: relative;
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
   width: 100%;
   background: var(--bg-terminal);
   overflow: hidden;
   padding: 6px 8px;
+}
+
+.terminal-stage.drag-over {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}
+
+.drop-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(9, 12, 16, 0.82);
+  color: #7ee787;
+  font-size: 14px;
+  font-weight: 600;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.display-panel {
+  flex: 0 0 46%;
+  min-width: 300px;
+  max-width: 65%;
+  display: flex;
+  flex-direction: column;
+  background: #06080b;
+  border-left: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.display-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding: 0 10px;
+  background: var(--bg-bar);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.display-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  overflow: hidden;
+}
+
+.display-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  border: 1px solid var(--border);
+  background: #000;
+  outline: none;
+  cursor: crosshair;
+}
+
+.display-canvas:focus {
+  border-color: var(--accent);
+}
+
+.display-canvas.hidden {
+  display: none;
+}
+
+.display-empty {
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.7;
+  padding: 16px;
+}
+
+.display-empty code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+}
+
+.display-hint {
+  margin-top: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+@media (max-width: 900px) {
+  .workspace-split {
+    flex-direction: column;
+  }
+  .display-panel {
+    flex: 0 0 44%;
+    max-width: 100%;
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
 }
 
 .terminal-mount {

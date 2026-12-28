@@ -9,8 +9,11 @@ import {
   sharedMemoryAvailable,
   webCpuBlocker,
   type CreateKernelOptions,
+  type DisplayMode,
   type KernelHandle,
 } from 'unkernel/web';
+import { DisplayPanel } from './components/DisplayPanel';
+import { downloadFileFromGuest, uploadFileToGuest } from './lib/guestFiles';
 import {
   FileSliceDisk,
   MemoryBlockDisk,
@@ -39,6 +42,8 @@ const CONFIGURED_SHARE_RELAY_URL = (import.meta.env.VITE_SHARE_RELAY_URL as stri
 const WISP_STORAGE_KEY = 'unkernel_wisp_url';
 const SHARE_RELAY_STORAGE_KEY = 'unkernel_share_relay_url';
 const PERSIST_STORAGE_KEY = 'unkernel_persist_data';
+const DISPLAY_STORAGE_KEY = 'unkernel_enable_display';
+const LAST_DOWNLOAD_PATH_KEY = 'unkernel_last_download_path';
 const MAX_LOG_ENTRIES = 400;
 
 const STATUS_LABEL: Record<KernelStatus, string> = {
@@ -76,6 +81,7 @@ export function App() {
   const sessionIdRef = useRef(0);
   const logIdRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const blobCacheRef = useRef<Map<string, Uint8Array>>(new Map());
   const shareSessionRef = useRef<ShareSession | null>(null);
 
@@ -105,6 +111,17 @@ export function App() {
   const [syncing, setSyncing] = useState(false);
   const [shareConnecting, setShareConnecting] = useState(false);
   const [activeShare, setActiveShare] = useState<{ url: string; port: number } | null>(null);
+  const [enableDisplay, setEnableDisplay] = useState(() => {
+    try {
+      return localStorage.getItem(DISPLAY_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [showDisplay, setShowDisplay] = useState(false);
+  const [displayMode, setDisplayMode] = useState<DisplayMode | null>(null);
+  const [fileBusy, setFileBusy] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const [netEnabled, setNetEnabled] = useState(() => Boolean(CONFIGURED_WISP_URL));
   const [wispUrl, setWispUrl] = useState(() => {
     // 若环境变量已指定 VITE_WISP_URL，优先使用线上配置，避免被浏览器旧的 localStorage 覆盖
@@ -684,6 +701,23 @@ export function App() {
       ];
     }
 
+    if (enableDisplay) {
+      baseOpts.display = { width: 1024, height: 640, dpi: 96 };
+      baseOpts.onDisplay = (mode) => {
+        if (sessionIdRef.current !== mySession) return;
+        setDisplayMode(mode);
+        if (mode) {
+          setShowDisplay(true);
+          appendLog(`Linux 程序打开了 /dev/fb0 (${mode.width}×${mode.height})`);
+        } else {
+          appendLog('Linux 程序已关闭 /dev/fb0');
+        }
+      };
+    } else {
+      setDisplayMode(null);
+      setShowDisplay(false);
+    }
+
     if (normalizedWispUrl) {
       baseOpts.net = {
         kind: 'net',
@@ -776,6 +810,7 @@ export function App() {
     customUrl,
     defaultProbe.state,
     distroMode,
+    enableDisplay,
     localFile,
     netEnabled,
     persistData,
@@ -892,6 +927,72 @@ export function App() {
       setShareConnecting(false);
     }
   }, [appendLog, shareConnecting]);
+
+  const handleUploadFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const vm = kernelRef.current;
+      if (!vm) {
+        setErrorMsg('请先启动 Linux 内核后再上传文件。');
+        return;
+      }
+      const list = Array.from(files);
+      if (list.length === 0) return;
+
+      setErrorMsg(null);
+      setFileBusy(true);
+      try {
+        for (const file of list) {
+          const result = await uploadFileToGuest(vm, file, `~/${file.name}`);
+          appendLog(`已上传文件: ${file.name} (${formatBytes(result.bytes)}) -> ${result.path}`);
+          termRef.current?.writeln(
+            `\r\n\x1b[32m[upload] ${file.name} (${formatBytes(result.bytes)}) -> ${result.path}\x1b[0m`,
+          );
+        }
+        if (persistData) {
+          void refreshDiskInfo();
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setErrorMsg(`上传文件失败: ${msg}`);
+        appendLog(`上传文件失败: ${msg}`, 'error');
+      } finally {
+        setFileBusy(false);
+      }
+    },
+    [appendLog, persistData, refreshDiskInfo],
+  );
+
+  const handleDownloadFile = useCallback(async () => {
+    const vm = kernelRef.current;
+    if (!vm || fileBusy) return;
+
+    let saved = '~/test.txt';
+    try {
+      saved = localStorage.getItem(LAST_DOWNLOAD_PATH_KEY) || '~/test.txt';
+    } catch {
+      // ignore
+    }
+    const remotePath = window.prompt('输入要从 Linux 下载的文件路径（支持 ~/）', saved);
+    if (!remotePath) return;
+    try {
+      localStorage.setItem(LAST_DOWNLOAD_PATH_KEY, remotePath.trim());
+    } catch {
+      // ignore
+    }
+
+    setErrorMsg(null);
+    setFileBusy(true);
+    try {
+      const result = await downloadFileFromGuest(vm, remotePath);
+      appendLog(`已下载文件: ${remotePath} -> ${result.filename} (${formatBytes(result.bytes)})`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(`下载文件失败: ${msg}`);
+      appendLog(`下载文件失败: ${msg}`, 'error');
+    } finally {
+      setFileBusy(false);
+    }
+  }, [appendLog, fileBusy]);
 
   const handleOpenPreview = useCallback(async () => {
     if (!kernelRef.current) return;
@@ -1066,6 +1167,51 @@ export function App() {
             <button type="button" className="btn danger" onClick={() => void handleStop()}>
               停止
             </button>
+          )}
+
+          {isRunning && (
+            <>
+              <input
+                ref={uploadInputRef}
+                type="file"
+                multiple
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    void handleUploadFiles(e.target.files);
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                className="btn"
+                disabled={fileBusy}
+                onClick={() => uploadInputRef.current?.click()}
+                title="上传本地文件到 Linux 家目录 ~/（也支持直接拖拽文件到终端区域）"
+              >
+                {fileBusy ? '传输中…' : '传文件'}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={fileBusy}
+                onClick={() => void handleDownloadFile()}
+                title="从 Linux 指定路径下载文件到本地电脑"
+              >
+                下载
+              </button>
+              {enableDisplay && (
+                <button
+                  type="button"
+                  className={`btn ${showDisplay ? 'active' : ''}`}
+                  onClick={() => setShowDisplay((v) => !v)}
+                  title="显示或隐藏 /dev/fb0 图形画面"
+                >
+                  画面{displayMode ? ' ●' : ''}
+                </button>
+              )}
+            </>
           )}
 
           {isRunning && (
@@ -1356,6 +1502,23 @@ export function App() {
               </>
             )}
 
+            <label className="checkbox-label" title="为 Linux 提供 /dev/fb0 图形帧缓冲与键盘鼠标设备（重启后生效）">
+              <input
+                type="checkbox"
+                checked={enableDisplay}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setEnableDisplay(next);
+                  try {
+                    localStorage.setItem(DISPLAY_STORAGE_KEY, next ? '1' : '0');
+                  } catch {
+                    // ignore
+                  }
+                }}
+              />
+              图形显示 (/dev/fb0)
+            </label>
+
             <label className="checkbox-label" title="通过 Wisp WebSocket 代理为 Linux 提供 eth0 网卡">
               <input
                 type="checkbox"
@@ -1433,9 +1596,42 @@ export function App() {
         </div>
       )}
 
-      <main className="terminal-stage" onClick={() => termRef.current?.focus()}>
-        <div ref={termMountRef} className="terminal-mount" />
-      </main>
+      <div className="workspace-split">
+        <main
+          className={`terminal-stage ${dragOver ? 'drag-over' : ''}`}
+          onClick={() => termRef.current?.focus()}
+          onDragOver={(e) => {
+            if (!kernelRef.current) return;
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) {
+              setDragOver(false);
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(false);
+            if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+              void handleUploadFiles(e.dataTransfer.files);
+            }
+          }}
+        >
+          <div ref={termMountRef} className="terminal-mount" />
+          {dragOver && (
+            <div className="drop-overlay">松开即可上传文件到 Linux 家目录 ~/</div>
+          )}
+        </main>
+
+        {showDisplay && isRunning && (
+          <DisplayPanel
+            kernel={kernelRef.current}
+            mode={displayMode}
+            onClose={() => setShowDisplay(false)}
+          />
+        )}
+      </div>
 
       {showLogs && (
         <section className="log-drawer" aria-label="内核宿主日志">
