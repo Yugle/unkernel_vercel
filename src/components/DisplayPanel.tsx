@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ABS_MAX,
   domButtonToLinux,
   domCodeToLinux,
   type DisplayMode,
@@ -17,6 +16,11 @@ export function DisplayPanel({ kernel, mode, onClose }: DisplayPanelProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hasFrame, setHasFrame] = useState(false);
   const [frameSize, setFrameSize] = useState<{ w: number; h: number } | null>(null);
+  const [inputInfo, setInputInfo] = useState<{ kbd: boolean; tab: boolean; ptr: boolean }>({
+    kbd: false,
+    tab: false,
+    ptr: false,
+  });
 
   // 定时抓取 framebuffer 画面并绘制到 Canvas
   useEffect(() => {
@@ -64,6 +68,14 @@ export function DisplayPanel({ kernel, mode, onClose }: DisplayPanelProps) {
 
         ctx.putImageData(imageData, 0, 0);
         setHasFrame(true);
+        const ev = kernel.evdev;
+        if (ev) {
+          setInputInfo((prev) =>
+            prev.kbd === ev.keyboardOpen && prev.tab === ev.tabletOpen && prev.ptr === ev.mouseOpen
+              ? prev
+              : { kbd: ev.keyboardOpen, tab: ev.tabletOpen, ptr: ev.mouseOpen },
+          );
+        }
       } catch {
         // 忽略退出瞬间的读取错误
       }
@@ -85,7 +97,8 @@ export function DisplayPanel({ kernel, mode, onClose }: DisplayPanelProps) {
     if (rect.width <= 0 || rect.height <= 0) return;
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    evdev.moveTo(Math.round(nx * ABS_MAX), Math.round(ny * ABS_MAX));
+    // unkernel evdev.moveTo() 接收 [0, 1] 归一化坐标，内部再乘以 32768
+    evdev.moveTo(nx, ny);
   };
 
   return (
@@ -94,6 +107,7 @@ export function DisplayPanel({ kernel, mode, onClose }: DisplayPanelProps) {
         <span>
           DISPLAY (/dev/fb0)
           {frameSize ? ` · ${frameSize.w}×${frameSize.h}` : mode ? ` · ${mode.width}×${mode.height}` : ' · 等待程序打开'}
+          {` · KBD:${inputInfo.kbd ? 'ON' : 'OFF'} PTR:${inputInfo.tab || inputInfo.ptr ? 'ON' : 'OFF'}`}
         </span>
         <div className="log-actions">
           <button
