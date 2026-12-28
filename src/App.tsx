@@ -73,10 +73,12 @@ export function App() {
   const [authEnabled, setAuthEnabled] = useState(false);
   const [netEnabled, setNetEnabled] = useState(() => Boolean(CONFIGURED_WISP_URL));
   const [wispUrl, setWispUrl] = useState(() => {
+    // 若环境变量已指定 VITE_WISP_URL，优先使用线上配置，避免被浏览器旧的 localStorage 覆盖
+    if (CONFIGURED_WISP_URL) return CONFIGURED_WISP_URL;
     try {
-      return localStorage.getItem(WISP_STORAGE_KEY) || CONFIGURED_WISP_URL;
+      return localStorage.getItem(WISP_STORAGE_KEY) || '';
     } catch {
-      return CONFIGURED_WISP_URL;
+      return '';
     }
   });
   const [blobEnabled, setBlobEnabled] = useState(false);
@@ -467,10 +469,12 @@ export function App() {
         return;
       }
       normalizedWispUrl = trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
-      try {
-        localStorage.setItem(WISP_STORAGE_KEY, normalizedWispUrl);
-      } catch {
-        // ignore
+      if (!CONFIGURED_WISP_URL) {
+        try {
+          localStorage.setItem(WISP_STORAGE_KEY, normalizedWispUrl);
+        } catch {
+          // ignore
+        }
       }
     }
 
