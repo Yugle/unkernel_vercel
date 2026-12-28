@@ -4,6 +4,8 @@ import { FitAddon } from '@xterm/addon-fit';
 import {
   checkSupport,
   createKernel,
+  dataDiskInfo,
+  resetDataDisk,
   sharedMemoryAvailable,
   webCpuBlocker,
   type CreateKernelOptions,
@@ -32,6 +34,7 @@ const DEFAULT_DISTRO_URL = CONFIGURED_DISTRO_URL || '/distros/alpine.erofs';
 const IS_REMOTE_DEFAULT = /^https?:\/\//i.test(CONFIGURED_DISTRO_URL);
 const CONFIGURED_WISP_URL = (import.meta.env.VITE_WISP_URL as string | undefined)?.trim() ?? '';
 const WISP_STORAGE_KEY = 'unkernel_wisp_url';
+const PERSIST_STORAGE_KEY = 'unkernel_persist_data';
 const MAX_LOG_ENTRIES = 400;
 
 const STATUS_LABEL: Record<KernelStatus, string> = {
@@ -84,6 +87,17 @@ export function App() {
   const [useWorker, setUseWorker] = useState(true);
   const [cpuCount, setCpuCount] = useState(1);
   const [authEnabled, setAuthEnabled] = useState(false);
+  const [persistData, setPersistData] = useState(() => {
+    try {
+      const saved = localStorage.getItem(PERSIST_STORAGE_KEY);
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [diskUsageBytes, setDiskUsageBytes] = useState<number | null>(null);
+  const [diskExists, setDiskExists] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [netEnabled, setNetEnabled] = useState(() => Boolean(CONFIGURED_WISP_URL));
   const [wispUrl, setWispUrl] = useState(() => {
     // 若环境变量已指定 VITE_WISP_URL，优先使用线上配置，避免被浏览器旧的 localStorage 覆盖
@@ -123,7 +137,24 @@ export function App() {
     }
   }, []);
 
-  const teardownKernel = useCallback(async () => {
+  const refreshDiskInfo = useCallback(async () => {
+    try {
+      const info = await dataDiskInfo({ backend: 'idb' });
+      setDiskExists(Boolean(info.exists));
+      if (info.exists && typeof info.bytes === 'number') {
+        setDiskUsageBytes(info.bytes);
+      } else if (info.exists && typeof info.blocks === 'number') {
+        setDiskUsageBytes(info.blocks * 4096);
+      } else {
+        setDiskUsageBytes(null);
+      }
+    } catch {
+      setDiskExists(false);
+      setDiskUsageBytes(null);
+    }
+  }, []);
+
+  const teardownKernel = useCallback(async (syncBeforeStop = false) => {
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
@@ -131,6 +162,13 @@ export function App() {
     const active = kernelRef.current;
     kernelRef.current = null;
     if (active) {
+      if (syncBeforeStop) {
+        try {
+          await active.sync({ timeout: 3000 });
+        } catch {
+          // 忽略停止前同步超时
+        }
+      }
       try {
         await active.stop({ reason: 'user restart/unmount' });
       } catch {
@@ -310,6 +348,11 @@ export function App() {
       cancelled = true;
     };
   }, []);
+
+  // 初始化查询本地 IndexedDB 数据盘占用
+  useEffect(() => {
+    void refreshDiskInfo();
+  }, [refreshDiskInfo]);
 
   // 探测 Private Vercel Blob Store 中的镜像列表（本地 vite dev 返回 404 时自动忽略）
   useEffect(() => {
@@ -494,8 +537,8 @@ export function App() {
     setStatus('loading');
     setMeta({ progressLabel: '准备启动内核…', progressPercent: null });
 
-    // 先中止并清理旧实例，配合 sessionIdRef 避免竞态
-    await teardownKernel();
+    // 先同步并中止清理旧实例，配合 sessionIdRef 避免竞态
+    await teardownKernel(persistData);
     const mySession = ++sessionIdRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
@@ -608,6 +651,18 @@ export function App() {
       baseOpts.distro = new FileSliceDisk(localFile);
     }
 
+    if (persistData) {
+      baseOpts.disks = [
+        {
+          kind: 'data',
+          template: 'bundled',
+          backend: 'idb',
+          mode: 'persistent',
+          optional: true,
+        },
+      ];
+    }
+
     if (normalizedWispUrl) {
       baseOpts.net = {
         kind: 'net',
@@ -619,7 +674,7 @@ export function App() {
     }
 
     appendLog(
-      `启动内核: mode=${effectiveWorker ? 'worker' : 'inline'}, cpus=${baseOpts.cpus}, distro=${distroLabel}, net=${normalizedWispUrl ? 'wisp' : 'off'}`,
+      `启动内核: mode=${effectiveWorker ? 'worker' : 'inline'}, cpus=${baseOpts.cpus}, distro=${distroLabel}, persist=${persistData ? 'idb(/data)' : 'off'}, net=${normalizedWispUrl ? 'wisp' : 'off'}`,
     );
 
     try {
@@ -656,6 +711,9 @@ export function App() {
       appendLog(
         `内核已启动: mem=${vm.memoryMiB} MiB (${vm.memory64 ? '64-bit' : '32-bit'}), cpus=${stats.cpus}, cmdline="${vm.cmdline}"`,
       );
+      if (persistData) {
+        void refreshDiskInfo();
+      }
       if (stats.cpuLimit) {
         appendLog(`CPU 限制: 请求 ${stats.cpuLimit.requested}，实际 ${stats.cpus} (${stats.cpuLimit.reason})`, 'warn');
       }
@@ -699,6 +757,8 @@ export function App() {
     distroMode,
     localFile,
     netEnabled,
+    persistData,
+    refreshDiskInfo,
     selectedBlob,
     teardownKernel,
     useWorker,
@@ -707,11 +767,48 @@ export function App() {
 
   const handleStop = useCallback(async () => {
     appendLog('正在停止内核…', 'warn');
-    await teardownKernel();
+    await teardownKernel(persistData);
     setStatus('exited');
     setMeta((prev) => ({ ...prev, progressLabel: '', progressPercent: null }));
     termRef.current?.writeln('\r\n\x1b[33m[unkernel] 已手动停止内核。\x1b[0m');
-  }, [appendLog, teardownKernel]);
+    if (persistData) {
+      void refreshDiskInfo();
+    }
+  }, [appendLog, persistData, refreshDiskInfo, teardownKernel]);
+
+  const handleSyncDisk = useCallback(async () => {
+    const active = kernelRef.current;
+    if (!active || syncing) return;
+    setSyncing(true);
+    try {
+      const flushed = await active.sync({ timeout: 5000 });
+      appendLog(flushed ? '数据盘已同步保存到本地 IndexedDB。' : '同步完成（无持久化磁盘或待刷写数据）。');
+      await refreshDiskInfo();
+    } catch (err) {
+      appendLog(`同步数据盘失败: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      setSyncing(false);
+    }
+  }, [appendLog, refreshDiskInfo, syncing]);
+
+  const handleResetDisk = useCallback(async () => {
+    const ok = window.confirm('确定要清空本地 IndexedDB 中的 /data 持久化数据盘吗？里面的文件将全部丢失（不会影响 Vercel 上的镜像）。');
+    if (!ok) return;
+    try {
+      if (kernelRef.current) {
+        await teardownKernel(false);
+        setStatus('exited');
+      }
+      await resetDataDisk({ backend: 'idb' });
+      await refreshDiskInfo();
+      appendLog('已重置本地 IndexedDB 数据盘，下次启动将从初始模板重新创建 /data。', 'warn');
+      termRef.current?.writeln('\r\n\x1b[33m[unkernel] 已清空本地 /data 持久化数据盘。\x1b[0m');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(`重置数据盘失败: ${msg}`);
+      appendLog(`重置数据盘失败: ${msg}`, 'error');
+    }
+  }, [appendLog, refreshDiskInfo, teardownKernel]);
 
   const handleClear = useCallback(() => {
     termRef.current?.clear();
@@ -806,6 +903,12 @@ export function App() {
             </span>
           )}
 
+          {isRunning && persistData && (
+            <span className="pill ok hide-sm" title="/data 目录已挂载本地 IndexedDB 持久化数据盘，刷新页面不丢文件">
+              IDB
+            </span>
+          )}
+
           {isRunning && netEnabled && wispUrl.trim() && (
             <span className="pill ok hide-sm" title="已启用 Wisp 联网">
               NET: WISP
@@ -835,6 +938,18 @@ export function App() {
           {(isRunning || isBusy) && (
             <button type="button" className="btn danger" onClick={() => void handleStop()}>
               停止
+            </button>
+          )}
+
+          {isRunning && persistData && (
+            <button
+              type="button"
+              className="btn"
+              disabled={syncing}
+              onClick={() => void handleSyncDisk()}
+              title="将 Linux 缓存立即刷入浏览器本地 IndexedDB"
+            >
+              {syncing ? '保存中…' : '保存'}
             </button>
           )}
 
@@ -1057,6 +1172,39 @@ export function App() {
               <option value={2}>2 核</option>
               <option value={4}>4 核</option>
             </select>
+
+            <label className="checkbox-label" title="将 /data 持久化到当前浏览器的 IndexedDB（不走 Vercel 流量或存储）">
+              <input
+                type="checkbox"
+                checked={persistData}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setPersistData(next);
+                  try {
+                    localStorage.setItem(PERSIST_STORAGE_KEY, next ? '1' : '0');
+                  } catch {
+                    // ignore
+                  }
+                }}
+              />
+              持久化 /data (IndexedDB)
+            </label>
+
+            {diskExists && (
+              <>
+                <span className="inline-hint">
+                  本地已存 <code>{diskUsageBytes !== null ? formatBytes(diskUsageBytes) : '—'}</code>
+                </span>
+                <button
+                  type="button"
+                  className="log-btn"
+                  onClick={() => void handleResetDisk()}
+                  title="清空浏览器 IndexedDB 中的 /data 数据盘"
+                >
+                  重置 /data
+                </button>
+              </>
+            )}
 
             <label className="checkbox-label" title="通过 Wisp WebSocket 代理为 Linux 提供 eth0 网卡">
               <input
