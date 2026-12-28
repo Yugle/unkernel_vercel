@@ -43,6 +43,7 @@ const WISP_STORAGE_KEY = 'unkernel_wisp_url';
 const SHARE_RELAY_STORAGE_KEY = 'unkernel_share_relay_url';
 const PERSIST_STORAGE_KEY = 'unkernel_persist_data';
 const DISPLAY_STORAGE_KEY = 'unkernel_enable_display';
+const GPU_STORAGE_KEY = 'unkernel_enable_gpu';
 const DISPLAY_SPLIT_STORAGE_KEY = 'unkernel_display_split_pct';
 const LAST_DOWNLOAD_PATH_KEY = 'unkernel_last_download_path';
 const MAX_LOG_ENTRIES = 400;
@@ -117,6 +118,14 @@ export function App() {
       return localStorage.getItem(DISPLAY_STORAGE_KEY) === '1';
     } catch {
       return false;
+    }
+  });
+  const [enableGpu, setEnableGpu] = useState(() => {
+    try {
+      const saved = localStorage.getItem(GPU_STORAGE_KEY);
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
     }
   });
   const [showDisplay, setShowDisplay] = useState(false);
@@ -714,14 +723,20 @@ export function App() {
 
     if (enableDisplay) {
       baseOpts.display = { width: 1024, height: 640, dpi: 96 };
+      if (enableGpu) {
+        baseOpts.gpu = true;
+        baseOpts.gl = true;
+      }
       baseOpts.onDisplay = (mode) => {
         if (sessionIdRef.current !== mySession) return;
         setDisplayMode(mode);
         if (mode) {
           setShowDisplay(true);
-          appendLog(`Linux 程序打开了 /dev/fb0 (${mode.width}×${mode.height})`);
+          appendLog(
+            `Linux 程序打开了图形显示 (${mode.width}×${mode.height}${enableGpu ? ', virtio-gpu + WebGL2' : ', /dev/fb0'})`,
+          );
         } else {
-          appendLog('Linux 程序已关闭 /dev/fb0');
+          appendLog('Linux 程序已关闭图形显示');
         }
       };
     } else {
@@ -740,7 +755,7 @@ export function App() {
     }
 
     appendLog(
-      `启动内核: mode=${effectiveWorker ? 'worker' : 'inline'}, cpus=${baseOpts.cpus}, distro=${distroLabel}, persist=${persistData ? 'idb(/data)' : 'off'}, net=${normalizedWispUrl ? 'wisp' : 'off'}`,
+      `启动内核: mode=${effectiveWorker ? 'worker' : 'inline'}, cpus=${baseOpts.cpus}, distro=${distroLabel}, persist=${persistData ? 'idb(/data)' : 'off'}, display=${enableDisplay ? (enableGpu ? 'gpu+gl' : 'fb0') : 'off'}, net=${normalizedWispUrl ? 'wisp' : 'off'}`,
     );
 
     try {
@@ -822,6 +837,7 @@ export function App() {
     defaultProbe.state,
     distroMode,
     enableDisplay,
+    enableGpu,
     localFile,
     netEnabled,
     persistData,
@@ -1139,6 +1155,12 @@ export function App() {
           {isRunning && meta.memoryMiB && (
             <span className="pill hide-sm">
               {meta.mode === 'worker' ? 'Worker' : 'Inline'} · {meta.cpus ?? 1}C · {meta.memoryMiB} MiB
+            </span>
+          )}
+
+          {isRunning && enableDisplay && enableGpu && (
+            <span className="pill ok hide-sm" title="已启用 virtio-gpu + virglrenderer (WebGL2) 硬件加速">
+              GPU
             </span>
           )}
 
@@ -1513,7 +1535,7 @@ export function App() {
               </>
             )}
 
-            <label className="checkbox-label" title="为 Linux 提供 /dev/fb0 图形帧缓冲与键盘鼠标设备（重启后生效）">
+            <label className="checkbox-label" title="为 Linux 提供图形显示与键鼠设备（重启后生效）">
               <input
                 type="checkbox"
                 checked={enableDisplay}
@@ -1527,8 +1549,27 @@ export function App() {
                   }
                 }}
               />
-              图形显示 (/dev/fb0)
+              图形显示
             </label>
+
+            {enableDisplay && (
+              <label className="checkbox-label" title="启用 virtio-gpu + virgl (WebGL2) 硬件加速并支持动态分辨率（重启后生效）">
+                <input
+                  type="checkbox"
+                  checked={enableGpu}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setEnableGpu(next);
+                    try {
+                      localStorage.setItem(GPU_STORAGE_KEY, next ? '1' : '0');
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                />
+                GPU 加速 (WebGL2)
+              </label>
+            )}
 
             <label className="checkbox-label" title="通过 Wisp WebSocket 代理为 Linux 提供 eth0 网卡">
               <input
@@ -1686,6 +1727,7 @@ export function App() {
               <DisplayPanel
                 kernel={kernelRef.current}
                 mode={displayMode}
+                gpuEnabled={enableGpu}
                 onClose={() => setShowDisplay(false)}
               />
             </div>

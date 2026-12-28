@@ -9,12 +9,15 @@ import {
 interface DisplayPanelProps {
   kernel: KernelHandle | null;
   mode: DisplayMode | null;
+  gpuEnabled?: boolean;
   onClose: () => void;
 }
 
-export function DisplayPanel({ kernel, mode, onClose }: DisplayPanelProps) {
+export function DisplayPanel({ kernel, mode, gpuEnabled = false, onClose }: DisplayPanelProps) {
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hasFrame, setHasFrame] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [frameSize, setFrameSize] = useState<{ w: number; h: number } | null>(null);
   const [inputInfo, setInputInfo] = useState<{ kbd: boolean; tab: boolean; ptr: boolean }>({
     kbd: false,
@@ -22,7 +25,35 @@ export function DisplayPanel({ kernel, mode, onClose }: DisplayPanelProps) {
     ptr: false,
   });
 
-  // 定时抓取 framebuffer 画面并绘制到 Canvas
+  // GPU 模式下随面板尺寸变化自动通知 virtio-gpu 更新建议分辨率（防抖 250ms）
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el || !kernel || !gpuEnabled) return;
+
+    let timer: number | null = null;
+    const observer = new ResizeObserver(() => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const w = Math.max(320, Math.min(2560, Math.floor((el.clientWidth - 16) / 2) * 2));
+        const h = Math.max(240, Math.min(1600, Math.floor((el.clientHeight - 16) / 2) * 2));
+        if (w >= 320 && h >= 240) {
+          try {
+            kernel.updateDisplaySize({ width: w, height: h, dpi: 96 });
+          } catch {
+            // ignore
+          }
+        }
+      }, 250);
+    });
+    observer.observe(el);
+
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [kernel, gpuEnabled]);
+
+  // 定时抓取 framebuffer / virtio-gpu 画面并绘制到 Canvas
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !kernel) {
@@ -102,10 +133,13 @@ export function DisplayPanel({ kernel, mode, onClose }: DisplayPanelProps) {
   };
 
   return (
-    <section className="display-panel" aria-label="Linux 图形画面">
+    <section
+      className={`display-panel ${isFullscreen ? 'is-fullscreen' : ''}`}
+      aria-label="Linux 图形画面"
+    >
       <div className="display-header">
         <span>
-          DISPLAY (/dev/fb0)
+          {gpuEnabled ? 'GPU (virtio-gpu + WebGL2)' : 'DISPLAY (/dev/fb0)'}
           {frameSize ? ` · ${frameSize.w}×${frameSize.h}` : mode ? ` · ${mode.width}×${mode.height}` : ' · 等待程序打开'}
           {` · KBD:${inputInfo.kbd ? 'ON' : 'OFF'} PTR:${inputInfo.tab || inputInfo.ptr ? 'ON' : 'OFF'}`}
         </span>
@@ -113,17 +147,31 @@ export function DisplayPanel({ kernel, mode, onClose }: DisplayPanelProps) {
           <button
             type="button"
             className="log-btn"
+            onClick={() => setIsFullscreen((v) => !v)}
+          >
+            {isFullscreen ? '退出全屏' : '全屏'}
+          </button>
+          <button
+            type="button"
+            className="log-btn"
             onClick={() => canvasRef.current?.focus()}
           >
             聚焦键鼠
           </button>
-          <button type="button" className="log-btn" onClick={onClose}>
+          <button
+            type="button"
+            className="log-btn"
+            onClick={() => {
+              setIsFullscreen(false);
+              onClose();
+            }}
+          >
             收起
           </button>
         </div>
       </div>
 
-      <div className="display-body">
+      <div ref={bodyRef} className="display-body">
         {!hasFrame && (
           <div className="display-empty">
             <div>当前没有程序向 <code>/dev/fb0</code> 输出画面</div>
