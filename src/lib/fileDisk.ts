@@ -116,7 +116,7 @@ export async function fetchImageWithProgress(
   onProgress: (loaded: number, total: number) => void,
   signal?: AbortSignal,
 ): Promise<Uint8Array> {
-  const res = await fetch(url, { signal });
+  const res = await fetch(url, { signal, cache: 'no-cache' });
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     try {
@@ -156,6 +156,9 @@ export async function fetchImageWithProgress(
   for (const chunk of chunks) {
     merged.set(chunk, offset);
     offset += chunk.byteLength;
+  }
+  if (merged.byteLength === 0) {
+    throw new Error('下载到的镜像为空（0 字节），请检查服务端响应头与存储配置');
   }
   return merged;
 }

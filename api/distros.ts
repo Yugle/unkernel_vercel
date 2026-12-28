@@ -109,9 +109,13 @@ export async function GET(request: Request): Promise<Response> {
     const headers = new Headers({
       'Content-Type': 'application/octet-stream',
       'Cache-Control': 'private, max-age=3600',
-      'Content-Length': String(result.blob.size),
       ...ISOLATION_HEADERS,
     });
+    // Vercel Blob 开启 Brotli/chunked 传输时，result.blob.size 可能为 0；
+    // 绝不能下发 Content-Length: 0，否则浏览器会把响应截断为空文件。
+    if (result.blob.size > 0) {
+      headers.set('Content-Length', String(result.blob.size));
+    }
     if (etag) headers.set('ETag', etag);
 
     return new Response(result.stream, {
