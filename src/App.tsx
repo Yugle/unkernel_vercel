@@ -43,6 +43,7 @@ const WISP_STORAGE_KEY = 'unkernel_wisp_url';
 const SHARE_RELAY_STORAGE_KEY = 'unkernel_share_relay_url';
 const PERSIST_STORAGE_KEY = 'unkernel_persist_data';
 const DISPLAY_STORAGE_KEY = 'unkernel_enable_display';
+const DISPLAY_SPLIT_STORAGE_KEY = 'unkernel_display_split_pct';
 const LAST_DOWNLOAD_PATH_KEY = 'unkernel_last_download_path';
 const MAX_LOG_ENTRIES = 400;
 
@@ -120,6 +121,16 @@ export function App() {
   });
   const [showDisplay, setShowDisplay] = useState(false);
   const [displayMode, setDisplayMode] = useState<DisplayMode | null>(null);
+  const [displayPct, setDisplayPct] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem(DISPLAY_SPLIT_STORAGE_KEY));
+      return Number.isFinite(saved) && saved >= 20 && saved <= 80 ? saved : 46;
+    } catch {
+      return 46;
+    }
+  });
+  const [resizingSplit, setResizingSplit] = useState(false);
+  const splitRef = useRef<HTMLDivElement | null>(null);
   const [fileBusy, setFileBusy] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [netEnabled, setNetEnabled] = useState(() => Boolean(CONFIGURED_WISP_URL));
@@ -1596,7 +1607,10 @@ export function App() {
         </div>
       )}
 
-      <div className="workspace-split">
+      <div
+        ref={splitRef}
+        className={`workspace-split ${resizingSplit ? 'is-resizing' : ''}`}
+      >
         <main
           className={`terminal-stage ${dragOver ? 'drag-over' : ''}`}
           onClick={() => termRef.current?.focus()}
@@ -1625,11 +1639,57 @@ export function App() {
         </main>
 
         {showDisplay && isRunning && (
-          <DisplayPanel
-            kernel={kernelRef.current}
-            mode={displayMode}
-            onClose={() => setShowDisplay(false)}
-          />
+          <>
+            <div
+              className="split-divider"
+              role="separator"
+              aria-label="拖动调整终端与图形画面大小"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setResizingSplit(true);
+              }}
+              onPointerMove={(e) => {
+                if (!resizingSplit || !splitRef.current) return;
+                const rect = splitRef.current.getBoundingClientRect();
+                const isStacked = window.innerWidth <= 900;
+                const nextPct = isStacked
+                  ? ((rect.bottom - e.clientY) / rect.height) * 100
+                  : ((rect.right - e.clientX) / rect.width) * 100;
+                const clamped = Math.max(20, Math.min(80, Math.round(nextPct * 10) / 10));
+                setDisplayPct(clamped);
+              }}
+              onPointerUp={(e) => {
+                if (!resizingSplit) return;
+                setResizingSplit(false);
+                try {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // ignore
+                }
+                try {
+                  localStorage.setItem(DISPLAY_SPLIT_STORAGE_KEY, String(displayPct));
+                } catch {
+                  // ignore
+                }
+              }}
+              onPointerCancel={() => {
+                setResizingSplit(false);
+              }}
+            />
+            <div
+              className="display-slot"
+              style={{ flexBasis: `${displayPct}%` }}
+            >
+              <DisplayPanel
+                kernel={kernelRef.current}
+                mode={displayMode}
+                onClose={() => setShowDisplay(false)}
+              />
+            </div>
+          </>
         )}
       </div>
 
