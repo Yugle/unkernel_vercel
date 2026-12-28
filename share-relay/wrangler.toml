@@ -1,7 +1,11 @@
 name = "unkernel-share"
 main = "src/index.js"
 compatibility_date = "2026-11-25"
-workers_dev = true
+workers_dev = false
+
+routes = [
+  { pattern = "share.ourdecade.dpdns.org", custom_domain = true }
+]
 
 [[durable_objects.bindings]]
 name = "TUNNELS"
