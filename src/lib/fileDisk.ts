@@ -116,7 +116,7 @@ export async function fetchImageWithProgress(
   onProgress: (loaded: number, total: number) => void,
   signal?: AbortSignal,
 ): Promise<Uint8Array> {
-  const res = await fetch(url, { signal, cache: 'no-cache' });
+  const res = await fetch(url, { signal, cache: 'no-store' });
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     try {
@@ -158,7 +158,12 @@ export async function fetchImageWithProgress(
     offset += chunk.byteLength;
   }
   if (merged.byteLength === 0) {
-    throw new Error('下载到的镜像为空（0 字节），请检查服务端响应头与存储配置');
+    const ct = res.headers.get('content-type') ?? 'unknown';
+    const cl = res.headers.get('content-length') ?? 'none';
+    const dist = res.headers.get('x-distro-path') ?? 'none';
+    throw new Error(
+      `下载到的镜像为空（0 字节，status=${res.status}, content-type=${ct}, content-length=${cl}, x-distro-path=${dist}）`,
+    );
   }
   return merged;
 }

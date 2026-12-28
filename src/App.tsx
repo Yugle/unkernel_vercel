@@ -489,7 +489,7 @@ export function App() {
       } else {
         try {
           setMeta({ progressLabel: `正在从 Vercel Blob 下载 ${selectedBlob}…`, progressPercent: 0 });
-          const blobUrl = `/api/distros?pathname=${encodeURIComponent(selectedBlob)}`;
+          const blobUrl = `/api/distros?pathname=${encodeURIComponent(selectedBlob)}&v=2`;
           const bytes = await fetchImageWithProgress(
             blobUrl,
             targetItem?.size ?? 0,

@@ -85,30 +85,20 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   try {
-    const ifNoneMatch = request.headers.get('if-none-match') ?? undefined;
+    // 不透传 If-None-Match，避免浏览器在旧的 0 字节缓存上命中 304 后继续返回空文件
     const result = await get(pathname, {
       access: 'private',
-      ifNoneMatch,
     });
 
-    if (!result) {
-      return jsonResponse({ error: `未找到镜像: ${pathname}` }, 404);
+    if (!result || result.statusCode !== 200 || !result.stream) {
+      return jsonResponse({ error: `未找到镜像或响应异常: ${pathname}` }, result ? 502 : 404);
     }
 
     const etag = result.headers.get('etag');
-
-    if (result.statusCode === 304) {
-      const headers = new Headers({
-        'Cache-Control': 'private, max-age=3600',
-        ...ISOLATION_HEADERS,
-      });
-      if (etag) headers.set('ETag', etag);
-      return new Response(null, { status: 304, headers });
-    }
-
     const headers = new Headers({
       'Content-Type': 'application/octet-stream',
-      'Cache-Control': 'private, max-age=3600',
+      'Cache-Control': 'private, no-store',
+      'X-Distro-Path': pathname,
       ...ISOLATION_HEADERS,
     });
     // Vercel Blob 开启 Brotli/chunked 传输时，result.blob.size 可能为 0；
