@@ -280,7 +280,7 @@ export function App() {
         if (data.error) {
           appendLog(`查询 Vercel Blob 镜像失败: ${data.error}`, 'warn');
         } else if (!data.enabled) {
-          appendLog('Vercel Blob 未配置 BLOB_READ_WRITE_TOKEN（如刚绑定请在 Vercel 执行 Redeploy）', 'warn');
+          appendLog('Vercel Blob 未配置 BLOB_STORE_ID / BLOB_READ_WRITE_TOKEN（如刚绑定请在 Vercel 执行 Redeploy）', 'warn');
         }
         const items = Array.isArray(data.items) ? data.items : [];
         setBlobEnabled(Boolean(data.enabled));
@@ -404,7 +404,7 @@ export function App() {
         setErrorMsg(
           blobEnabled
             ? 'Private Vercel Blob Store 中暂无 .erofs/.ext4 镜像，请先运行 pnpm upload:distro alpine 上传。'
-            : '尚未检测到 BLOB_READ_WRITE_TOKEN，请在 Vercel 点击 Connect to Project 并重新部署。',
+            : '尚未检测到 BLOB_STORE_ID / BLOB_READ_WRITE_TOKEN，请在 Vercel 点击 Connect to Project 并重新部署。',
         );
         return;
       }

@@ -17,8 +17,10 @@ function localBlobApiPlugin(): Plugin {
     apply: 'serve',
     configureServer(server) {
       const env = loadEnv(server.config.mode, process.cwd(), '');
-      if (env.BLOB_READ_WRITE_TOKEN && !process.env.BLOB_READ_WRITE_TOKEN) {
-        process.env.BLOB_READ_WRITE_TOKEN = env.BLOB_READ_WRITE_TOKEN;
+      for (const key of ['BLOB_READ_WRITE_TOKEN', 'BLOB_STORE_ID', 'VERCEL_OIDC_TOKEN']) {
+        if (env[key] && !process.env[key]) {
+          process.env[key] = env[key];
+        }
       }
 
       server.middlewares.use(async (req, res, next) => {

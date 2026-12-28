@@ -34,6 +34,11 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+function isBlobConfigured(): boolean {
+  // @vercel/blob v3 同时支持传统 BLOB_READ_WRITE_TOKEN 和新版 Vercel OIDC (BLOB_STORE_ID)
+  return Boolean(getEnvVar('BLOB_READ_WRITE_TOKEN') || getEnvVar('BLOB_STORE_ID'));
+}
+
 /**
  * Vercel Serverless Function: /api/distros
  * 受 middleware.ts 鉴权保护（未登录请求已在边缘层被 401 拦截）。
@@ -42,7 +47,7 @@ function jsonResponse(body: unknown, status = 200): Response {
  * - GET /api/distros?pathname=<path>    -> 从 Private Blob Store 读取单个镜像流（支持 ETag / 304）
  */
 export async function GET(request: Request): Promise<Response> {
-  if (!getEnvVar('BLOB_READ_WRITE_TOKEN')) {
+  if (!isBlobConfigured()) {
     return jsonResponse({ enabled: false, items: [] });
   }
 
