@@ -47,6 +47,19 @@ function nowStamp(): string {
   return d.toTimeString().slice(0, 8);
 }
 
+function normalizeWispUrl(raw: string): string {
+  let trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^https:\/\//i.test(trimmed)) {
+    trimmed = trimmed.replace(/^https:\/\//i, 'wss://');
+  } else if (/^http:\/\//i.test(trimmed)) {
+    trimmed = trimmed.replace(/^http:\/\//i, 'ws://');
+  } else if (!/^wss?:\/\//i.test(trimmed)) {
+    trimmed = `wss://${trimmed}`;
+  }
+  return trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
+}
+
 export function App() {
   const termMountRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -460,15 +473,14 @@ export function App() {
       return;
     }
 
-    // 校验 Wisp 联网地址（可选）
+    // 校验并自动规范化 Wisp 联网地址（兼容 https:// 或裸域名写法）
     let normalizedWispUrl = '';
     if (netEnabled) {
-      const trimmed = wispUrl.trim();
-      if (!/^wss?:\/\//i.test(trimmed)) {
-        setErrorMsg('启用联网时，请输入有效的 Wisp 地址（以 wss:// 或 ws:// 开头）。');
+      normalizedWispUrl = normalizeWispUrl(wispUrl);
+      if (!normalizedWispUrl || !/^wss?:\/\/[^/]+\//i.test(normalizedWispUrl)) {
+        setErrorMsg('启用联网时，请输入有效的 Wisp 地址（例如 wss://wisp.ourdecade.dpdns.org/）。');
         return;
       }
-      normalizedWispUrl = trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
       if (!CONFIGURED_WISP_URL) {
         try {
           localStorage.setItem(WISP_STORAGE_KEY, normalizedWispUrl);
