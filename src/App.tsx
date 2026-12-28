@@ -19,6 +19,7 @@ import {
   inspectLocalImage,
 } from './lib/fileDisk';
 import { attachPreviewBridge, ensurePreviewServiceWorker } from './lib/guestPreview';
+import { normalizeRelayBaseUrl, startShareTunnel, type ShareSession } from './lib/guestShare';
 import {
   formatBootProgress,
   type BlobDistroItem,
@@ -34,7 +35,9 @@ const CONFIGURED_DISTRO_URL = (import.meta.env.VITE_DEFAULT_DISTRO_URL as string
 const DEFAULT_DISTRO_URL = CONFIGURED_DISTRO_URL || '/distros/alpine.erofs';
 const IS_REMOTE_DEFAULT = /^https?:\/\//i.test(CONFIGURED_DISTRO_URL);
 const CONFIGURED_WISP_URL = (import.meta.env.VITE_WISP_URL as string | undefined)?.trim() ?? '';
+const CONFIGURED_SHARE_RELAY_URL = (import.meta.env.VITE_SHARE_RELAY_URL as string | undefined)?.trim() ?? '';
 const WISP_STORAGE_KEY = 'unkernel_wisp_url';
+const SHARE_RELAY_STORAGE_KEY = 'unkernel_share_relay_url';
 const PERSIST_STORAGE_KEY = 'unkernel_persist_data';
 const MAX_LOG_ENTRIES = 400;
 
@@ -74,6 +77,7 @@ export function App() {
   const logIdRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const blobCacheRef = useRef<Map<string, Uint8Array>>(new Map());
+  const shareSessionRef = useRef<ShareSession | null>(null);
 
   const [status, setStatus] = useState<KernelStatus>('idle');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -99,6 +103,8 @@ export function App() {
   const [diskUsageBytes, setDiskUsageBytes] = useState<number | null>(null);
   const [diskExists, setDiskExists] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [shareConnecting, setShareConnecting] = useState(false);
+  const [activeShare, setActiveShare] = useState<{ url: string; port: number } | null>(null);
   const [netEnabled, setNetEnabled] = useState(() => Boolean(CONFIGURED_WISP_URL));
   const [wispUrl, setWispUrl] = useState(() => {
     // 若环境变量已指定 VITE_WISP_URL，优先使用线上配置，避免被浏览器旧的 localStorage 覆盖
@@ -156,6 +162,11 @@ export function App() {
   }, []);
 
   const teardownKernel = useCallback(async (syncBeforeStop = false) => {
+    if (shareSessionRef.current) {
+      shareSessionRef.current.stop();
+      shareSessionRef.current = null;
+      setActiveShare(null);
+    }
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
@@ -801,6 +812,87 @@ export function App() {
     }
   }, [appendLog, refreshDiskInfo, syncing]);
 
+  const handleStopShare = useCallback(() => {
+    if (shareSessionRef.current) {
+      shareSessionRef.current.stop();
+      shareSessionRef.current = null;
+    }
+    setActiveShare(null);
+    appendLog('已停止公网分享隧道。', 'warn');
+  }, [appendLog]);
+
+  const handleStartShare = useCallback(async () => {
+    if (!kernelRef.current || shareConnecting) return;
+
+    let relayBase = CONFIGURED_SHARE_RELAY_URL;
+    if (!relayBase) {
+      let saved = '';
+      try {
+        saved = localStorage.getItem(SHARE_RELAY_STORAGE_KEY) || '';
+      } catch {
+        // ignore
+      }
+      const input = window.prompt(
+        '请输入公网分享中继域名（例如 https://share.ourdecade.dpdns.org）',
+        saved,
+      );
+      if (!input) return;
+      relayBase = normalizeRelayBaseUrl(input);
+      if (!relayBase) {
+        setErrorMsg('请输入有效的分享中继域名。');
+        return;
+      }
+      try {
+        localStorage.setItem(SHARE_RELAY_STORAGE_KEY, relayBase);
+      } catch {
+        // ignore
+      }
+    }
+
+    const rawPort = window.prompt('输入要共享到公网的 Linux 端口号（默认 8080）', '8080');
+    if (!rawPort) return;
+    const port = Number(rawPort.trim());
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      setErrorMsg('请输入 1~65535 之间的有效端口号。');
+      return;
+    }
+
+    if (shareSessionRef.current) {
+      shareSessionRef.current.stop();
+      shareSessionRef.current = null;
+      setActiveShare(null);
+    }
+
+    setErrorMsg(null);
+    setShareConnecting(true);
+    try {
+      const session = await startShareTunnel({
+        relayBaseUrl: relayBase,
+        port,
+        getKernel: () => kernelRef.current,
+        onLog: appendLog,
+        onClosed: () => {
+          shareSessionRef.current = null;
+          setActiveShare(null);
+        },
+      });
+      shareSessionRef.current = session;
+      setActiveShare({ url: session.shareUrl, port: session.port });
+      appendLog(`公网分享已开启 (端口 ${port}): ${session.shareUrl}`);
+      try {
+        await navigator.clipboard.writeText(session.shareUrl);
+      } catch {
+        // ignore
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(`开启公网分享失败: ${msg}`);
+      appendLog(`开启公网分享失败: ${msg}`, 'error');
+    } finally {
+      setShareConnecting(false);
+    }
+  }, [appendLog, shareConnecting]);
+
   const handleOpenPreview = useCallback(async () => {
     if (!kernelRef.current) return;
     const raw = window.prompt('输入 Linux 内监听的 HTTP 端口号（新标签页打开 /preview/<端口>/）', '8080');
@@ -984,6 +1076,18 @@ export function App() {
               title="在同一浏览器的新标签页打开 /preview/<端口>/，直接访问 Linux 内的 HTTP 服务"
             >
               预览端口
+            </button>
+          )}
+
+          {isRunning && (
+            <button
+              type="button"
+              className={`btn ${activeShare ? 'active' : ''}`}
+              disabled={shareConnecting}
+              onClick={() => (activeShare ? handleStopShare() : void handleStartShare())}
+              title="通过 Cloudflare 中继生成临时公网链接，让同事访问该端口（关闭标签页即失效）"
+            >
+              {shareConnecting ? '连接中…' : activeShare ? '停止分享' : '公网分享'}
             </button>
           )}
 
@@ -1291,6 +1395,29 @@ export function App() {
               className={`progress-fill ${meta.progressPercent === null ? 'indeterminate' : ''}`}
               style={meta.progressPercent !== null ? { width: `${meta.progressPercent}%` } : undefined}
             />
+          </div>
+        </div>
+      )}
+
+      {activeShare && (
+        <div className="share-banner" role="status">
+          <span className="share-banner-text">
+            公网分享中（端口 {activeShare.port}）：
+            <a href={activeShare.url} target="_blank" rel="noreferrer">
+              {activeShare.url}
+            </a>
+          </span>
+          <div className="log-actions">
+            <button
+              type="button"
+              className="log-btn"
+              onClick={() => void navigator.clipboard.writeText(activeShare.url).catch(() => {})}
+            >
+              复制链接
+            </button>
+            <button type="button" className="log-btn" onClick={handleStopShare}>
+              停止分享
+            </button>
           </div>
         </div>
       )}

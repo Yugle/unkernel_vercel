@@ -1,0 +1,13 @@
+name = "unkernel-share"
+main = "src/index.js"
+compatibility_date = "2026-11-25"
+workers_dev = true
+
+[[durable_objects.bindings]]
+name = "TUNNELS"
+class_name = "TunnelRoom"
+
+# Cloudflare Workers 免费版必须使用 new_sqlite_classes
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TunnelRoom"]
