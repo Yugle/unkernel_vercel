@@ -579,7 +579,7 @@ export function App() {
     }
 
     appendLog(
-      `启动内核: mode=${effectiveWorker ? 'worker' : 'inline'}, cpus=${baseOpts.cpus}, distro=${distroLabel}, net=${normalizedWispUrl || 'off'}`,
+      `启动内核: mode=${effectiveWorker ? 'worker' : 'inline'}, cpus=${baseOpts.cpus}, distro=${distroLabel}, net=${normalizedWispUrl ? 'wisp' : 'off'}`,
     );
 
     try {
@@ -753,7 +753,7 @@ export function App() {
           )}
 
           {isRunning && netEnabled && wispUrl.trim() && (
-            <span className="pill ok hide-sm" title={`已挂载 Wisp 网络: ${wispUrl.trim()}`}>
+            <span className="pill ok hide-sm" title="已启用 Wisp 联网">
               NET: WISP
             </span>
           )}
@@ -1009,7 +1009,7 @@ export function App() {
               联网 (Wisp)
             </label>
 
-            {netEnabled && (
+            {netEnabled && !CONFIGURED_WISP_URL && (
               <input
                 type="url"
                 className="text-input url-input"
